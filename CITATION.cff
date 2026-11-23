@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata in this file."
+title: "pcf-lean-verify: re-check the Lean deposits A1-A7 from the Zenodo records"
+type: software
+version: "1.0.0"
+license: MIT
+repository-code: "https://github.com/papanokechi/pcf-lean-verify"
+authors:
+  - family-names: "Papanokechi"
+    orcid: "https://orcid.org/0009-0000-6192-8273"
+    affiliation: "Independent Researcher"
+abstract: >-
+  Scripts, an expected-results file and reports for re-checking seven Lean 4
+  deposits (A1-A7, Zenodo records) by fetching them with verified checksums,
+  rebuilding them, and running two kernel checkers, leanchecker and nanoda. One
+  clean-machine run (2026-11-23) by the author of the scripts matched all 25
+  expected rows, including one documented finding in A5 (a declaration that
+  depends on sorryAx). Not refereed.
+keywords:
+  - Lean 4
+  - formal verification
+  - kernel checking
+  - leanchecker
+  - nanoda
+  - reproducibility

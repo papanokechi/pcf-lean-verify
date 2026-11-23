@@ -1,0 +1,26 @@
+toolchain	artifact	root	checker	expected	finding	note
+v4.29.0	A1	(all modules)	leanchecker-default	PASS		CHECKERS.md: A1 default, 2 modules
+v4.29.0	A1	Casoratian	leanchecker-fresh	PASS		
+v4.29.0	A1	CasoratianConcrete	leanchecker-fresh	PASS		
+v4.29.0	A1	Casoratian	nanoda	PASS		
+v4.29.0	A1	CasoratianConcrete	nanoda	PASS		
+v4.29.0	A4	(all modules)	leanchecker-default	PASS		CHECKERS.md: A4 default, 1 module
+v4.29.0	A4	EBR_uplift	leanchecker-fresh	PASS		
+v4.29.0	A4	EBR_uplift	nanoda	PASS		
+v4.29.0	A5	(all modules)	leanchecker-default	PASS		leanchecker accepts sorryAx, so this pass does not clear QEkr.q_ekr (KNOWN_ISSUES item 1)
+v4.29.0	A5	QEkr	leanchecker-fresh	PASS		leanchecker accepts sorryAx (KNOWN_ISSUES item 1)
+v4.29.0	A5	QEkr	nanoda	EXPECTED-FINDING	sorryAx	QEkr.q_ekr contains sorry; nanoda exits 101 with "depends on sorryAx". Documented gap: A5 is formalized with documented gaps, not machine-checked (KNOWN_ISSUES item 1)
+v4.30.0	A3	(all modules)	leanchecker-default	PASS		CHECKERS.md: A3 default, 11 modules
+v4.30.0	A3	PcfContinuant	leanchecker-fresh	PASS		
+v4.30.0	A3	PcfContinuant	nanoda	PASS		
+v4.30.0	A6	(all modules)	leanchecker-default	PASS		CHECKERS.md: A6 default, 8 modules
+v4.30.0	A6	PcfC6	leanchecker-fresh	PASS		
+v4.30.0	A6	PcfC6	nanoda	PASS		
+v4.30.0	A7	(all modules)	leanchecker-default	PASS		CHECKERS.md: A7 default, 19 modules
+v4.30.0	A7	PcfC7.Axioms3	leanchecker-fresh	PASS		
+v4.30.0	A7	PcfC7.Axioms3	nanoda	PASS		
+v4.34.1	A2	(all modules)	leanchecker-default	PASS		CHECKERS.md: A2 default, 6 modules
+v4.34.1	A2	EvenQuadCFAnalytic	leanchecker-fresh	PASS		
+v4.34.1	A2	EvenQuadCF	leanchecker-fresh	PASS		
+v4.34.1	A2	EvenQuadCFAnalytic	nanoda	PASS		
+v4.34.1	A2	EvenQuadCF	nanoda	PASS		
