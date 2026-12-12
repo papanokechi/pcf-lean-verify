@@ -1,0 +1,200 @@
+name: euler-fr-pilot
+
+# Pilot: rebuild euler_fr_lean.zip of Zenodo record 25113318 on a GitHub-hosted runner.
+# Runs on pushes to the ci-pilot branch and on manual dispatch. Never on main.
+on:
+  push:
+    branches:
+      - ci-pilot
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PROJ_REL: work/unpacked/euler_fr_lean
+  LOG_DIR: ${{ github.workspace }}/ci_logs
+  PILOT: ${{ github.workspace }}/ci/euler_fr
+
+jobs:
+  euler-fr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: prepare and measure before
+        id: prepare
+        run: |
+          mkdir -p "$LOG_DIR"
+          printf 'start\t%s\n' "$(date +%s.%N)" > "$LOG_DIR/marks.tsv"
+          df -h > "$LOG_DIR/df_before.txt"
+          free -m > "$LOG_DIR/free_before.txt"
+          { uname -a; echo "nproc $(nproc)"; python3 --version; echo "image ${ImageOS:-unknown} ${ImageVersion:-unknown}"; } > "$LOG_DIR/runner.txt"
+          if [ ! -x /usr/bin/time ]; then sudo apt-get install -y time; fi
+          /usr/bin/time -V 2>&1 | head -n 1 >> "$LOG_DIR/runner.txt"
+          cat "$LOG_DIR/runner.txt"
+
+      - name: fetch euler_fr_lean.zip from Zenodo and check it
+        id: fetch
+        run: |
+          python3 "$PILOT/fetch_euler_fr.py" --work work 2>&1 | tee "$LOG_DIR/fetch.log"
+          printf 'fetch_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+
+      - name: Lean setup and Mathlib cache (the build is the next step)
+        id: lean_setup
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          lake-package-directory: work/unpacked/euler_fr_lean
+          auto-config: false
+          build: false
+          use-mathlib-cache: true
+          use-github-cache: true
+
+      - name: lake build EulerFR (wall time and peak memory)
+        id: build
+        working-directory: work/unpacked/euler_fr_lean
+        run: |
+          printf 'lean_setup_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+          /usr/bin/time -v -o "$LOG_DIR/time_build.txt" lake build EulerFR 2>&1 | tee "$LOG_DIR/build.log"
+          printf 'build_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+
+      - name: run Axioms.lean
+        id: axioms
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: work/unpacked/euler_fr_lean
+        run: |
+          set +e
+          lake env lean Axioms.lean > "$LOG_DIR/axioms_out.txt" 2>&1
+          rc=$?
+          set -e
+          echo "lean_exit $rc" > "$LOG_DIR/axioms_rc.txt"
+          cat "$LOG_DIR/axioms_out.txt"
+          printf 'axioms_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+          exit "$rc"
+
+      - name: compare the 18 results with the known table
+        id: check_axioms
+        if: ${{ !cancelled() && steps.axioms.outcome == 'success' }}
+        run: |
+          python3 "$PILOT/check_axioms.py" --expected "$PILOT/EXPECTED_axioms.tsv" --output "$LOG_DIR/axioms_out.txt" 2>&1 | tee "$LOG_DIR/check_axioms.log"
+          printf 'check_axioms_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+
+      - name: negative control (sorry must be flagged)
+        id: negcontrol
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: work/unpacked/euler_fr_lean
+        run: |
+          set +e
+          lake env lean "$PILOT/NegControl.lean" > "$LOG_DIR/negcontrol_out.txt" 2>&1
+          rc=$?
+          set -e
+          echo "lean_exit $rc" > "$LOG_DIR/negcontrol_rc.txt"
+          cat "$LOG_DIR/negcontrol_out.txt"
+          python3 "$PILOT/check_negcontrol.py" --output "$LOG_DIR/negcontrol_out.txt" 2>&1 | tee "$LOG_DIR/negcontrol_check.log"
+          printf 'negcontrol_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+
+      - name: measure after
+        id: measure
+        if: ${{ !cancelled() }}
+        run: |
+          df -h > "$LOG_DIR/df_after.txt"
+          free -m > "$LOG_DIR/free_after.txt"
+          { du -sh "$PROJ_REL/.lake" || true; du -sh "$HOME/.elan" || true; } > "$LOG_DIR/du_after.txt" 2>&1
+          { grep -E 'Maximum resident|Elapsed' "$LOG_DIR/time_build.txt" || echo "no time_build.txt"; } > "$LOG_DIR/build_peak.txt"
+          cat "$LOG_DIR/build_peak.txt" "$LOG_DIR/du_after.txt"
+
+      - name: job summary
+        id: summary
+        if: ${{ !cancelled() }}
+        env:
+          FETCH_OUTCOME: ${{ steps.fetch.outcome }}
+          SETUP_OUTCOME: ${{ steps.lean_setup.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          AXIOMS_OUTCOME: ${{ steps.axioms.outcome }}
+          CHECK_OUTCOME: ${{ steps.check_axioms.outcome }}
+          NEG_OUTCOME: ${{ steps.negcontrol.outcome }}
+        run: |
+          set +e
+          {
+            echo "## Euler-form FR rebuild pilot (Zenodo record 25113318)"
+            echo
+            echo "| check | outcome |"
+            echo "|---|---|"
+            echo "| fetch and Zenodo size, md5, sha256 checks | ${FETCH_OUTCOME:-not run} |"
+            echo "| Lean setup and Mathlib cache | ${SETUP_OUTCOME:-not run} |"
+            echo "| lake build EulerFR | ${BUILD_OUTCOME:-not run} |"
+            echo "| Axioms.lean run | ${AXIOMS_OUTCOME:-not run} |"
+            echo "| 18 rows equal the known table | ${CHECK_OUTCOME:-not run} |"
+            echo "| negative control flagged (sorryAx) | ${NEG_OUTCOME:-not run} |"
+            echo
+            echo "### Wall time per step"
+            echo
+            echo "| step, measured up to this mark | seconds |"
+            echo "|---|---|"
+            awk -F'\t' 'NR>1 {printf "| %s | %.1f |\n", $1, $2 - prev} {prev=$2}' "$LOG_DIR/marks.tsv"
+            awk -F'\t' 'NR==1 {a=$2} {b=$2} END {printf "| total, start to last mark | %.1f |\n", b - a}' "$LOG_DIR/marks.tsv"
+            echo
+            echo "### Resources"
+            echo
+            echo "| item | value |"
+            echo "|---|---|"
+            echo "| peak memory of lake build (max resident set size) | $(awk -F': ' '/Maximum resident set size/ {printf "%.0f MB", $2/1024}' "$LOG_DIR/time_build.txt" 2>/dev/null) |"
+            echo "| lake build wall clock (time -v) | $(awk -F': ' '/Elapsed/ {print $2}' "$LOG_DIR/time_build.txt" 2>/dev/null) |"
+            echo "| disk, root filesystem before | $(awk '$NF=="/" {print $3" used, "$4" available"}' "$LOG_DIR/df_before.txt") |"
+            echo "| disk, root filesystem after | $(awk '$NF=="/" {print $3" used, "$4" available"}' "$LOG_DIR/df_after.txt" 2>/dev/null) |"
+            echo "| memory in MB, before (total / used) | $(awk '/^Mem:/ {print $2" / "$3}' "$LOG_DIR/free_before.txt") |"
+            echo "| memory in MB, after (total / used) | $(awk '/^Mem:/ {print $2" / "$3}' "$LOG_DIR/free_after.txt" 2>/dev/null) |"
+            echo "| runner | $(tr '\n' ';' < "$LOG_DIR/runner.txt") |"
+            echo
+            echo "### The 18 results"
+            echo
+            echo "| declaration | axioms | status |"
+            echo "|---|---|---|"
+            if [ -f "$LOG_DIR/check_axioms.log" ]; then
+              awk -F'\t' '$1=="ROW" {printf "| %s | %s | %s |\n", $2, $3, $4}' "$LOG_DIR/check_axioms.log"
+              echo
+              echo "check_axioms: $(grep '^RESULT' "$LOG_DIR/check_axioms.log")"
+            else
+              echo "| (comparison not run) | | |"
+            fi
+            echo
+            echo "### Negative control"
+            echo
+            if [ -f "$LOG_DIR/negcontrol_check.log" ]; then
+              echo "check_negcontrol: $(grep '^RESULT' "$LOG_DIR/negcontrol_check.log") (PASS means sorryAx was flagged)"
+              echo
+              echo '```'
+              cat "$LOG_DIR/negcontrol_out.txt"
+              echo '```'
+            else
+              echo "not run"
+            fi
+            echo
+            echo "<details><summary>df -h and free -m, before and after</summary>"
+            echo
+            echo '```'
+            echo "--- df before"; cat "$LOG_DIR/df_before.txt"
+            echo "--- df after"; cat "$LOG_DIR/df_after.txt" 2>/dev/null
+            echo "--- free before"; cat "$LOG_DIR/free_before.txt"
+            echo "--- free after"; cat "$LOG_DIR/free_after.txt" 2>/dev/null
+            echo "--- du after"; cat "$LOG_DIR/du_after.txt" 2>/dev/null
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: euler-fr-pilot-logs
+          path: ci_logs
+          retention-days: 30
+          if-no-files-found: warn
