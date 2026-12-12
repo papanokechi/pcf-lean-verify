@@ -101,6 +101,20 @@ jobs:
           python3 "$PILOT/check_negcontrol.py" --output "$LOG_DIR/negcontrol_out.txt" 2>&1 | tee "$LOG_DIR/negcontrol_check.log"
           printf 'negcontrol_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
 
+      - name: "counterexample (issue #8194)"
+        id: counterexample
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: work/unpacked/euler_fr_lean
+        run: |
+          set +e
+          lake env lean "$GITHUB_WORKSPACE/ci/counterexample/Counterexample.lean" > "$LOG_DIR/counterexample_out.txt" 2>&1
+          rc=$?
+          set -e
+          echo "lean_exit $rc" > "$LOG_DIR/counterexample_rc.txt"
+          cat "$LOG_DIR/counterexample_out.txt"
+          python3 "$GITHUB_WORKSPACE/ci/counterexample/check_counterexample.py" --output "$LOG_DIR/counterexample_out.txt" --rc "$LOG_DIR/counterexample_rc.txt" 2>&1 | tee "$LOG_DIR/counterexample_check.log"
+          printf 'counterexample_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+
       - name: measure after
         id: measure
         if: ${{ !cancelled() }}
@@ -121,6 +135,7 @@ jobs:
           AXIOMS_OUTCOME: ${{ steps.axioms.outcome }}
           CHECK_OUTCOME: ${{ steps.check_axioms.outcome }}
           NEG_OUTCOME: ${{ steps.negcontrol.outcome }}
+          CE_OUTCOME: ${{ steps.counterexample.outcome }}
         run: |
           set +e
           {
@@ -134,6 +149,7 @@ jobs:
             echo "| Axioms.lean run | ${AXIOMS_OUTCOME:-not run} |"
             echo "| 18 rows equal the known table | ${CHECK_OUTCOME:-not run} |"
             echo "| negative control flagged (sorryAx) | ${NEG_OUTCOME:-not run} |"
+            echo "| counterexample of issue #8194, closed with the standard axioms | ${CE_OUTCOME:-not run} |"
             echo
             echo "### Wall time per step"
             echo
@@ -173,6 +189,18 @@ jobs:
               echo
               echo '```'
               cat "$LOG_DIR/negcontrol_out.txt"
+              echo '```'
+            else
+              echo "not run"
+            fi
+            echo
+            echo "### Counterexample (issue #8194)"
+            echo
+            if [ -f "$LOG_DIR/counterexample_check.log" ]; then
+              echo "check_counterexample: $(grep '^RESULT' "$LOG_DIR/counterexample_check.log")"
+              echo
+              echo '```'
+              grep -F -e "not_onlyIf' depends on axioms" -e "not_iff' depends on axioms" "$LOG_DIR/counterexample_out.txt"
               echo '```'
             else
               echo "not run"
