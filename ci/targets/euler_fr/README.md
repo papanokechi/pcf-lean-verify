@@ -1,13 +1,13 @@
 # Counterexample to the statements of formal-conjectures issue #8194
 
 `Counterexample.lean` is checked in the same GitHub Actions run that rebuilds EulerFR
-(see `ci/euler_fr/README.md` and `.github/workflows/euler_fr_pilot.yml`).
+(see `ci/lean_check/README.md` and `.github/workflows/lean_checks.yml`).
 
 ## What the file shows
-It proves, in Lean 4 with Mathlib, the negations of the two statements proposed in
-https://github.com/google-deepmind/formal-conjectures/issues/8194 :
-`Arxiv.«2111.04468».not_onlyIf : ¬ OnlyIfStatement` and
-`Arxiv.«2111.04468».not_iff : ¬ IffStatement`.
+The two theorems `Arxiv.«2111.04468».not_onlyIf : ¬ OnlyIfStatement` and
+`Arxiv.«2111.04468».not_iff : ¬ IffStatement` are closed in Lean 4 with Mathlib (axioms:
+propext, Classical.choice, Quot.sound); they are the negations of the two statements proposed in
+https://github.com/google-deepmind/formal-conjectures/issues/8194 .
 
 ## Where the definitions come from
 The definitions are copied verbatim from the Lean file proposed in that issue. The copy was
@@ -19,9 +19,10 @@ a_n = n and b_n = 2n² + n − 1. That this pair has factorial reduction comes f
 file imports through `import EulerFR`.
 
 ## What the workflow checks
-After `lake build EulerFR`, the step "counterexample (issue #8194)" runs
-`lake env lean ci/counterexample/Counterexample.lean` in the unpacked project and saves the
-output and the exit status. `check_counterexample.py` then requires:
+After `lake build EulerFR`, the step "extra files (compiled against the built project)" runs
+`lake env lean ci/targets/euler_fr/Counterexample.lean` in the unpacked project and saves the
+output and the exit status. `ci/lean_check/check_axioms.py`, with the table
+`ci/targets/euler_fr/counterexample_axioms.tsv`, then requires:
 - the Lean exit status is 0;
 - no output line has `error`, and there is no `declaration uses 'sorry'` warning;
 - exactly one `depends on axioms` line names each of the two theorems, and each list is

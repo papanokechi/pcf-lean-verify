@@ -1,0 +1,18 @@
+{
+  "name": "euler_fr",
+  "record": 25113318,
+  "file": "euler_fr_lean.zip",
+  "size": 30015,
+  "md5": "af5f4c37ccff44255e6133bc8da02bbb",
+  "sha256": "e3da5eb441262388ba4dec7999eec7e19137646dfc1e4de1a156ff3893d69452",
+  "project_dir": "euler_fr_lean",
+  "build_target": "EulerFR",
+  "axioms_file": "Axioms.lean",
+  "expected": "ci/targets/euler_fr_axioms.tsv",
+  "extra": [
+    {
+      "file": "ci/targets/euler_fr/Counterexample.lean",
+      "expected": "ci/targets/euler_fr/counterexample_axioms.tsv"
+    }
+  ]
+}

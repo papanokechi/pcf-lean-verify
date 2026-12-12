@@ -352,3 +352,13 @@ SHA-256 and size of every file in this folder, written when the folder was last 
 | `expected.py` | 7757 | `062cc911bf2b3379698e9ebb7c4ab21799a9a1afce6a71a6acddf3c94c09d8b5` |
 | `fetch.py` | 4777 | `eeb61a08d1739e20334ca25a3d1516aab54d9866295fc39008da249c3486c58b` |
 | `group_runner.py` | 23911 | `1181cb6b167c80fbae4809d683200535da5bb3d42673d4beb67ee0fde9a10279` |
+
+## Continuous checks on GitHub Actions
+
+The workflow `.github/workflows/lean_checks.yml` rebuilds Lean deposits from Zenodo on
+GitHub-hosted runners and compares the printed axioms with expected tables. Each deposit is one
+file `ci/targets/<name>.json`; the size, md5 and sha256 of the downloaded zip are checked
+before anything is built. Results are on the repository's Actions page: each run has a job
+summary per target, and the logs are in the artifact `lean-check-<name>-logs`. See
+`ci/lean_check/README.md` for the fields and the checks. The bundle scripts in this folder are
+unchanged and separate from the workflow.

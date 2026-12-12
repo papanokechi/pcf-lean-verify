@@ -1,12 +1,18 @@
-name: euler-fr-pilot
+name: lean-checks
 
-# Pilot: rebuild euler_fr_lean.zip of Zenodo record 25113318 on a GitHub-hosted runner.
-# Runs on pushes to the ci-pilot branch and on manual dispatch. Never on main.
+# Rebuild Lean deposits from Zenodo on GitHub-hosted runners and check their axioms.
+# One target file ci/targets/<name>.json is one job. See ci/lean_check/README.md.
 on:
   push:
     branches:
-      - ci-pilot
+      - main
+      - lean-ci
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
+  schedule:
+    - cron: "43 3 17 * *"
 
 permissions:
   contents: read
@@ -15,15 +21,46 @@ defaults:
   run:
     shell: bash
 
-env:
-  PROJ_REL: work/unpacked/euler_fr_lean
-  LOG_DIR: ${{ github.workspace }}/ci_logs
-  PILOT: ${{ github.workspace }}/ci/euler_fr
-
 jobs:
-  euler-fr:
+  targets:
+    name: list targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: list the targets and validate them
+        id: list
+        run: |
+          m="$(python3 ci/lean_check/list_targets.py)"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+          echo "$m"
+
+  check:
+    name: "check ${{ matrix.name }}"
+    needs: targets
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      PROJ_REL: work/unpacked/${{ matrix.project_dir }}
+      LOG_DIR: ${{ github.workspace }}/ci_logs
+      LEANCHECK: ${{ github.workspace }}/ci/lean_check
+      T_NAME: ${{ matrix.name }}
+      T_TARGET: ${{ matrix.target }}
+      T_RECORD: ${{ matrix.record }}
+      T_FILE: ${{ matrix.file }}
+      T_BUILD: ${{ matrix.build_target }}
+      T_AXFILE: ${{ matrix.axioms_file }}
+      T_EXPECTED: ${{ matrix.expected }}
+      T_EXTRA: ${{ matrix.extra }}
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,37 +79,37 @@ jobs:
           /usr/bin/time -V 2>&1 | head -n 1 >> "$LOG_DIR/runner.txt"
           cat "$LOG_DIR/runner.txt"
 
-      - name: fetch euler_fr_lean.zip from Zenodo and check it
+      - name: fetch the target from Zenodo and check it
         id: fetch
         run: |
-          python3 "$PILOT/fetch_euler_fr.py" --work work 2>&1 | tee "$LOG_DIR/fetch.log"
+          python3 "$LEANCHECK/fetch.py" --target "$GITHUB_WORKSPACE/$T_TARGET" --work work 2>&1 | tee "$LOG_DIR/fetch.log"
           printf 'fetch_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
 
       - name: Lean setup and Mathlib cache (the build is the next step)
         id: lean_setup
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
         with:
-          lake-package-directory: work/unpacked/euler_fr_lean
+          lake-package-directory: ${{ env.PROJ_REL }}
           auto-config: false
           build: false
           use-mathlib-cache: true
           use-github-cache: true
 
-      - name: lake build EulerFR (wall time and peak memory)
+      - name: lake build (wall time and peak memory)
         id: build
-        working-directory: work/unpacked/euler_fr_lean
+        working-directory: ${{ env.PROJ_REL }}
         run: |
           printf 'lean_setup_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
-          /usr/bin/time -v -o "$LOG_DIR/time_build.txt" lake build EulerFR 2>&1 | tee "$LOG_DIR/build.log"
+          /usr/bin/time -v -o "$LOG_DIR/time_build.txt" lake build "$T_BUILD" 2>&1 | tee "$LOG_DIR/build.log"
           printf 'build_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
 
-      - name: run Axioms.lean
+      - name: run the axioms file
         id: axioms
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        working-directory: work/unpacked/euler_fr_lean
+        working-directory: ${{ env.PROJ_REL }}
         run: |
           set +e
-          lake env lean Axioms.lean > "$LOG_DIR/axioms_out.txt" 2>&1
+          lake env lean "$T_AXFILE" > "$LOG_DIR/axioms_out.txt" 2>&1
           rc=$?
           set -e
           echo "lean_exit $rc" > "$LOG_DIR/axioms_rc.txt"
@@ -80,40 +117,49 @@ jobs:
           printf 'axioms_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
           exit "$rc"
 
-      - name: compare the 18 results with the known table
+      - name: compare the axioms with the expected table
         id: check_axioms
         if: ${{ !cancelled() && steps.axioms.outcome == 'success' }}
         run: |
-          python3 "$PILOT/check_axioms.py" --expected "$PILOT/EXPECTED_axioms.tsv" --output "$LOG_DIR/axioms_out.txt" 2>&1 | tee "$LOG_DIR/check_axioms.log"
+          python3 "$LEANCHECK/check_axioms.py" --expected "$GITHUB_WORKSPACE/$T_EXPECTED" --output "$LOG_DIR/axioms_out.txt" --rc "$LOG_DIR/axioms_rc.txt" 2>&1 | tee "$LOG_DIR/check_axioms.log"
           printf 'check_axioms_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
 
       - name: negative control (sorry must be flagged)
         id: negcontrol
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        working-directory: work/unpacked/euler_fr_lean
+        working-directory: ${{ env.PROJ_REL }}
         run: |
           set +e
-          lake env lean "$PILOT/NegControl.lean" > "$LOG_DIR/negcontrol_out.txt" 2>&1
+          lake env lean "$LEANCHECK/NegControl.lean" > "$LOG_DIR/negcontrol_out.txt" 2>&1
           rc=$?
           set -e
           echo "lean_exit $rc" > "$LOG_DIR/negcontrol_rc.txt"
           cat "$LOG_DIR/negcontrol_out.txt"
-          python3 "$PILOT/check_negcontrol.py" --output "$LOG_DIR/negcontrol_out.txt" 2>&1 | tee "$LOG_DIR/negcontrol_check.log"
+          python3 "$LEANCHECK/check_negcontrol.py" --output "$LOG_DIR/negcontrol_out.txt" 2>&1 | tee "$LOG_DIR/negcontrol_check.log"
           printf 'negcontrol_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
 
-      - name: "counterexample (issue #8194)"
-        id: counterexample
+      - name: extra files (compiled against the built project)
+        id: extras
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        working-directory: work/unpacked/euler_fr_lean
+        working-directory: ${{ env.PROJ_REL }}
         run: |
-          set +e
-          lake env lean "$GITHUB_WORKSPACE/ci/counterexample/Counterexample.lean" > "$LOG_DIR/counterexample_out.txt" 2>&1
-          rc=$?
-          set -e
-          echo "lean_exit $rc" > "$LOG_DIR/counterexample_rc.txt"
-          cat "$LOG_DIR/counterexample_out.txt"
-          python3 "$GITHUB_WORKSPACE/ci/counterexample/check_counterexample.py" --output "$LOG_DIR/counterexample_out.txt" --rc "$LOG_DIR/counterexample_rc.txt" 2>&1 | tee "$LOG_DIR/counterexample_check.log"
-          printf 'counterexample_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+          failed=0
+          i=0
+          for pair in $T_EXTRA; do
+            i=$((i+1))
+            f="${pair%%,*}"
+            e="${pair#*,}"
+            echo "$f" > "$LOG_DIR/extra_${i}_file.txt"
+            set +e
+            lake env lean "$GITHUB_WORKSPACE/$f" > "$LOG_DIR/extra_${i}_out.txt" 2>&1
+            rc=$?
+            set -e
+            echo "lean_exit $rc" > "$LOG_DIR/extra_${i}_rc.txt"
+            cat "$LOG_DIR/extra_${i}_out.txt"
+            python3 "$LEANCHECK/check_axioms.py" --expected "$GITHUB_WORKSPACE/$e" --output "$LOG_DIR/extra_${i}_out.txt" --rc "$LOG_DIR/extra_${i}_rc.txt" 2>&1 | tee "$LOG_DIR/extra_${i}_check.log" || failed=1
+          done
+          printf 'extras_done\t%s\n' "$(date +%s.%N)" >> "$LOG_DIR/marks.tsv"
+          exit "$failed"
 
       - name: measure after
         id: measure
@@ -135,21 +181,21 @@ jobs:
           AXIOMS_OUTCOME: ${{ steps.axioms.outcome }}
           CHECK_OUTCOME: ${{ steps.check_axioms.outcome }}
           NEG_OUTCOME: ${{ steps.negcontrol.outcome }}
-          CE_OUTCOME: ${{ steps.counterexample.outcome }}
+          EXTRAS_OUTCOME: ${{ steps.extras.outcome }}
         run: |
           set +e
           {
-            echo "## Euler-form FR rebuild pilot (Zenodo record 25113318)"
+            echo "## Lean check: $T_NAME (Zenodo record $T_RECORD, file $T_FILE)"
             echo
             echo "| check | outcome |"
             echo "|---|---|"
             echo "| fetch and Zenodo size, md5, sha256 checks | ${FETCH_OUTCOME:-not run} |"
             echo "| Lean setup and Mathlib cache | ${SETUP_OUTCOME:-not run} |"
-            echo "| lake build EulerFR | ${BUILD_OUTCOME:-not run} |"
-            echo "| Axioms.lean run | ${AXIOMS_OUTCOME:-not run} |"
-            echo "| 18 rows equal the known table | ${CHECK_OUTCOME:-not run} |"
+            echo "| lake build $T_BUILD | ${BUILD_OUTCOME:-not run} |"
+            echo "| $T_AXFILE run | ${AXIOMS_OUTCOME:-not run} |"
+            echo "| axioms equal the expected table | ${CHECK_OUTCOME:-not run} |"
             echo "| negative control flagged (sorryAx) | ${NEG_OUTCOME:-not run} |"
-            echo "| counterexample of issue #8194, closed with the standard axioms | ${CE_OUTCOME:-not run} |"
+            echo "| extra files compile, axioms equal their tables | ${EXTRAS_OUTCOME:-not run} |"
             echo
             echo "### Wall time per step"
             echo
@@ -170,7 +216,7 @@ jobs:
             echo "| memory in MB, after (total / used) | $(awk '/^Mem:/ {print $2" / "$3}' "$LOG_DIR/free_after.txt" 2>/dev/null) |"
             echo "| runner | $(tr '\n' ';' < "$LOG_DIR/runner.txt") |"
             echo
-            echo "### The 18 results"
+            echo "### Axioms of $T_AXFILE"
             echo
             echo "| declaration | axioms | status |"
             echo "|---|---|---|"
@@ -193,18 +239,19 @@ jobs:
             else
               echo "not run"
             fi
-            echo
-            echo "### Counterexample (issue #8194)"
-            echo
-            if [ -f "$LOG_DIR/counterexample_check.log" ]; then
-              echo "check_counterexample: $(grep '^RESULT' "$LOG_DIR/counterexample_check.log")"
+            for ck in "$LOG_DIR"/extra_*_check.log; do
+              [ -f "$ck" ] || continue
+              n="${ck##*/extra_}"
+              n="${n%_check.log}"
               echo
-              echo '```'
-              grep -F -e "not_onlyIf' depends on axioms" -e "not_iff' depends on axioms" "$LOG_DIR/counterexample_out.txt"
-              echo '```'
-            else
-              echo "not run"
-            fi
+              echo "### Extra file $(cat "$LOG_DIR/extra_${n}_file.txt")"
+              echo
+              echo "| declaration | axioms | status |"
+              echo "|---|---|---|"
+              awk -F'\t' '$1=="ROW" {printf "| %s | %s | %s |\n", $2, $3, $4}' "$ck"
+              echo
+              echo "check_axioms: $(grep '^RESULT' "$ck")"
+            done
             echo
             echo "<details><summary>df -h and free -m, before and after</summary>"
             echo
@@ -222,7 +269,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: euler-fr-pilot-logs
+          name: lean-check-${{ matrix.name }}-logs
           path: ci_logs
           retention-days: 30
           if-no-files-found: warn

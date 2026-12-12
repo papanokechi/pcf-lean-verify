@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Fetch euler_fr_lean.zip from Zenodo record 25113318, check it, and unpack it safely.
+"""Fetch the Zenodo file named in a target file, check it, and unpack it safely.
 
 Zenodo is the source of truth: the repository holds no copy of the archive.
 Python 3 standard library only. Exit status 0 only if every check passes.
 
-  python3 fetch_euler_fr.py --work work              download from Zenodo
-  python3 fetch_euler_fr.py --work work --stub F     offline test: use the local file F, no network
+  python3 fetch.py --target ci/targets/NAME.json --work work             download from Zenodo
+  python3 fetch.py --target ci/targets/NAME.json --work work --stub F    offline test: use the local file F, no network
 
+The target file gives record, file, size, md5, sha256, project_dir, build_target and axioms_file.
 The archive is unpacked into <work>/unpacked; the zip itself is kept in <work>/download.
 """
 import argparse
@@ -22,16 +23,10 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-RECORD = "25113318"
-API_URL = "https://zenodo.org/api/records/" + RECORD
-FILENAME = "euler_fr_lean.zip"
-EXPECT_SIZE = 30015
-EXPECT_MD5 = "af5f4c37ccff44255e6133bc8da02bbb"
-EXPECT_SHA256 = "e3da5eb441262388ba4dec7999eec7e19137646dfc1e4de1a156ff3893d69452"
 ALLOWED_HOSTS = ("zenodo.org",)
-MAX_MEMBERS = 200
-MAX_UNPACKED = 20 * 1024 * 1024
-PROJECT_FILES = ("lakefile.toml", "lean-toolchain", "Axioms.lean", "EulerFR.lean")
+MAX_MEMBERS = 5000
+MAX_UNPACKED = 500 * 1024 * 1024
+MAX_API_BYTES = 8 * 1024 * 1024
 
 ITEMS = 0
 
@@ -53,6 +48,22 @@ def require(label, cond, detail=""):
     say(f"CHECK {label}: ok {detail}".rstrip())
 
 
+def load_target(path):
+    with open(path, "rb") as f:
+        t = json.loads(f.read().decode("utf-8"))
+    require("target is an object", isinstance(t, dict))
+    for k in ("record", "size"):
+        require("target field " + k + " is an integer", isinstance(t.get(k), int) and not isinstance(t.get(k), bool) and t[k] > 0, repr(t.get(k)))
+    for k in ("file", "md5", "sha256", "project_dir", "build_target", "axioms_file"):
+        require("target field " + k + " is a string", isinstance(t.get(k), str) and t[k] != "", repr(t.get(k)))
+    require("target md5 form", re.fullmatch(r"[0-9a-f]{32}", t["md5"]) is not None, t["md5"])
+    require("target sha256 form", re.fullmatch(r"[0-9a-f]{64}", t["sha256"]) is not None, t["sha256"])
+    require("target file name form", re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", t["file"]) is not None, t["file"])
+    require("target project_dir is one path segment", re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", t["project_dir"]) is not None, t["project_dir"])
+    require("target axioms_file is a bare file name", re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*\.lean", t["axioms_file"]) is not None, t["axioms_file"])
+    return t
+
+
 def check_url(url):
     p = urllib.parse.urlparse(url)
     require("url host", p.scheme == "https" and p.hostname in ALLOWED_HOSTS, url)
@@ -64,15 +75,16 @@ class _HostCheckedRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def http_get(url, tries=3):
+def http_get(url, limit, tries=3):
+    """Read at most limit bytes (one more is read, so that an over-long body is seen as over-long)."""
     check_url(url)
     opener = urllib.request.build_opener(_HostCheckedRedirect)
     last = None
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "euler-fr-ci-pilot"})
+            req = urllib.request.Request(url, headers={"User-Agent": "lean-check-ci"})
             with opener.open(req, timeout=60) as r:
-                return r.read()
+                return r.read(limit + 1)
         except urllib.error.HTTPError as e:
             if e.code < 500 and e.code != 429:
                 raise FetchError(f"HTTP {e.code} for {url}")
@@ -83,16 +95,16 @@ def http_get(url, tries=3):
     raise FetchError(f"GET failed after {tries} tries for {url}: {last!r}")
 
 
-def find_entry(record):
-    require("record id", str(record.get("id")) == RECORD, str(record.get("id")))
+def find_entry(record, t):
+    require("record id", str(record.get("id")) == str(t["record"]), str(record.get("id")))
     files = record.get("files")
     if isinstance(files, dict):
         files = files.get("entries", [])
         if isinstance(files, dict):
             files = list(files.values())
     require("record has a file list", isinstance(files, list))
-    hits = [f for f in files if (f.get("key") or f.get("filename")) == FILENAME]
-    require("exactly one file named " + FILENAME, len(hits) == 1, f"found {len(hits)}")
+    hits = [f for f in files if (f.get("key") or f.get("filename")) == t["file"]]
+    require("exactly one file named " + t["file"], len(hits) == 1, f"found {len(hits)}")
     return hits[0]
 
 
@@ -101,20 +113,20 @@ def entry_md5(entry):
     return c.split(":", 1)[1] if c.startswith("md5:") else c
 
 
-def entry_url(entry):
+def entry_url(entry, api_url, t):
     links = entry.get("links") or {}
-    return links.get("self") or links.get("content") or f"{API_URL}/files/{FILENAME}/content"
+    return links.get("self") or links.get("content") or f"{api_url}/files/{t['file']}/content"
 
 
-def verify_bytes(data, api_size=None, api_md5=None):
-    require("size", len(data) == EXPECT_SIZE, f"{len(data)} expected {EXPECT_SIZE}")
+def verify_bytes(data, t, api_size=None, api_md5=None):
+    require("size", len(data) == t["size"], f"{len(data)} expected {t['size']}")
     md5 = hashlib.md5(data).hexdigest()
-    require("md5", md5 == EXPECT_MD5, f"{md5} expected {EXPECT_MD5}")
+    require("md5", md5 == t["md5"], f"{md5} expected {t['md5']}")
     if api_size is not None:
         require("size equals the API value", len(data) == int(api_size), f"{len(data)} vs {api_size}")
         require("md5 equals the API value", md5 == api_md5, f"{md5} vs {api_md5}")
     sha = hashlib.sha256(data).hexdigest()
-    require("sha256", sha == EXPECT_SHA256, f"{sha} expected {EXPECT_SHA256}")
+    require("sha256", sha == t["sha256"], f"{sha} expected {t['sha256']}")
     return sha
 
 
@@ -172,40 +184,46 @@ def safe_extract(zip_path, dest):
 
 def run(args):
     say(f"script sha256 {hashlib.sha256(open(__file__, 'rb').read()).hexdigest()}")
-    entry = None
+    say(f"target sha256 {hashlib.sha256(open(args.target, 'rb').read()).hexdigest()}")
+    t = load_target(args.target)
+    api_url = "https://zenodo.org/api/records/" + str(t["record"])
     if args.stub:
         say(f"STUB MODE: the Zenodo API is not consulted; local file {os.path.basename(args.stub)}")
         data = open(args.stub, "rb").read()
         api_size = api_md5 = None
     else:
-        say(f"GET {API_URL}")
-        record = json.loads(http_get(API_URL).decode("utf-8"))
-        entry = find_entry(record)
+        say(f"GET {api_url}")
+        record = json.loads(http_get(api_url, MAX_API_BYTES).decode("utf-8"))
+        entry = find_entry(record, t)
         api_size, api_md5 = entry.get("size"), entry_md5(entry)
-        require("API size equals the constant", int(api_size) == EXPECT_SIZE, f"{api_size}")
-        require("API md5 equals the constant", api_md5 == EXPECT_MD5, f"{api_md5}")
-        url = entry_url(entry)
+        require("API size equals the target", int(api_size) == t["size"], f"{api_size}")
+        require("API md5 equals the target", api_md5 == t["md5"], f"{api_md5}")
+        url = entry_url(entry, api_url, t)
         say(f"GET {url}")
-        data = http_get(url)
+        data = http_get(url, t["size"])
     say(f"input sha256 {hashlib.sha256(data).hexdigest()}")
-    verify_bytes(data, api_size, api_md5)
+    verify_bytes(data, t, api_size, api_md5)
 
     dl = os.path.join(args.work, "download")
     os.makedirs(dl, exist_ok=True)
-    zip_path = os.path.join(dl, FILENAME)
+    zip_path = os.path.join(dl, t["file"])
     with open(zip_path, "wb") as f:
         f.write(data)
     dest = os.path.join(args.work, "unpacked")
     names = safe_extract(zip_path, dest)
     require("members unpacked", len(names) > 0, str(len(names)))
-    project = os.path.join(dest, "euler_fr_lean")
-    for fn in PROJECT_FILES:
-        require("project file " + fn, os.path.isfile(os.path.join(project, fn)))
+    project = os.path.join(dest, t["project_dir"])
+    require("project file lean-toolchain", os.path.isfile(os.path.join(project, "lean-toolchain")))
+    require("project file lakefile.toml or lakefile.lean",
+            os.path.isfile(os.path.join(project, "lakefile.toml")) or os.path.isfile(os.path.join(project, "lakefile.lean")))
+    require("project file " + t["axioms_file"], os.path.isfile(os.path.join(project, t["axioms_file"])))
+    require("project file " + t["build_target"] + ".lean", os.path.isfile(os.path.join(project, t["build_target"] + ".lean")))
     say(f"PROJECT_DIR {project}")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--target", required=True, help="target file ci/targets/NAME.json")
     ap.add_argument("--work", required=True, help="work folder; download/ and unpacked/ are made inside it")
     ap.add_argument("--stub", help="local zip to use instead of Zenodo (offline tests)")
     args = ap.parse_args()

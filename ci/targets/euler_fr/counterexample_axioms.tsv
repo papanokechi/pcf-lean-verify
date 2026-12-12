@@ -1,0 +1,3 @@
+name	axioms
+Arxiv.«2111.04468».not_onlyIf	propext,Classical.choice,Quot.sound
+Arxiv.«2111.04468».not_iff	propext,Classical.choice,Quot.sound
