@@ -1,0 +1,34 @@
+name = "pcf_rows"
+version = "0.1.0"
+defaultTargets = ["PilotStatements", "Pilot"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+maxSynthPendingDepth = 3
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.30.0"
+
+[[lean_lib]]
+name = "PcfC9"
+
+[[lean_lib]]
+name = "PcfC10"
+
+[[lean_lib]]
+name = "PcfC11"
+
+[[lean_lib]]
+name = "PcfC12"
+
+[[lean_lib]]
+name = "PcfC14"
+
+[[lean_lib]]
+name = "PilotStatements"
+
+[[lean_lib]]
+name = "Pilot"

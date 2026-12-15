@@ -1,0 +1,7 @@
+name	axioms
+Pilot.six_rows_proved	propext,Classical.choice,Quot.sound
+Pilot.general_proved	propext,Classical.choice,Quot.sound
+Pilot.eight_rows_proved	propext,Classical.choice,Quot.sound
+PilotCompare.main_six	propext,Classical.choice,Quot.sound
+PilotCompare.main_general	propext,Classical.choice,Quot.sound
+PilotCompare.main_eight	propext,Classical.choice,Quot.sound

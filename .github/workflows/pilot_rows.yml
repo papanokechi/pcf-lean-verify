@@ -1,0 +1,104 @@
+name: pilot-rows
+
+# Clean-machine rebuild of pilot_rows/ (Lean-first pilot, Tier 1). Runs on the branch pilot-rows only.
+on:
+  push:
+    branches:
+      - pilot-rows
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LOG_DIR: ${{ github.workspace }}/ci_logs
+      LEANCHECK: ${{ github.workspace }}/ci/lean_check
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: sources, frozen statements, empty start
+        working-directory: pilot_rows
+        run: |
+          mkdir -p "$LOG_DIR"
+          sha256sum -c SOURCES.sha256 | tee "$LOG_DIR/sources.log"
+          echo "files checked: $(wc -l < SOURCES.sha256)" | tee -a "$LOG_DIR/sources.log"
+          echo "ef0ffd74a88973b958ddcea83ded6fe564c8af7053f9ce8d6965b7791a3ebee3  PilotStatements.lean" | sha256sum -c - | tee -a "$LOG_DIR/sources.log"
+          if [ -e .lake ]; then echo "RESULT: FAIL .lake exists before the build"; exit 1; fi
+          { uname -a; nproc; df -h /; } > "$LOG_DIR/runner.txt"
+
+      - name: Lean setup and Mathlib cache
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          lake-package-directory: pilot_rows
+          auto-config: false
+          build: false
+          use-mathlib-cache: true
+          use-github-cache: false
+
+      - name: lake build
+        working-directory: pilot_rows
+        run: |
+          lean --version | tee "$LOG_DIR/versions.log"
+          grep -q "d024af099ca4bf2c86f649261ebf59565dc8c622" "$LOG_DIR/versions.log"
+          test "$(git -C .lake/packages/mathlib rev-parse HEAD)" = "c5ea00351c28e24afc9f0f84379aa41082b1188f"
+          lake build 2>&1 | tee "$LOG_DIR/build.log"
+          grep -q "^Build completed successfully" "$LOG_DIR/build.log"
+          if grep -qE "declaration uses .?sorry|sorryAx" "$LOG_DIR/build.log"; then echo "RESULT: FAIL sorry"; exit 1; fi
+
+      - name: axioms of the headline theorems
+        working-directory: pilot_rows
+        run: |
+          set +e
+          lake env lean Pilot/Axioms.lean > "$LOG_DIR/axioms_out.txt" 2>&1
+          echo "lean_exit $?" > "$LOG_DIR/axioms_rc.txt"
+          set -e
+          python3 "$LEANCHECK/check_axioms.py" --expected expected_axioms.tsv --output "$LOG_DIR/axioms_out.txt" --rc "$LOG_DIR/axioms_rc.txt" 2>&1 | tee "$LOG_DIR/check_axioms.log"
+
+      - name: negative control (sorry must be flagged)
+        working-directory: pilot_rows
+        run: |
+          set +e
+          lake env lean "$LEANCHECK/NegControl.lean" > "$LOG_DIR/negcontrol_out.txt" 2>&1
+          set -e
+          python3 "$LEANCHECK/check_negcontrol.py" --output "$LOG_DIR/negcontrol_out.txt" 2>&1 | tee "$LOG_DIR/negcontrol.log"
+
+      - name: leanchecker on the Pilot modules
+        working-directory: pilot_rows
+        run: |
+          lake env leanchecker PilotStatements Pilot.Antideriv Pilot.SixRows Pilot.Decay Pilot.General Pilot.EightRows Pilot.Comparator 2>&1 | tee "$LOG_DIR/leanchecker.log"
+          echo "leanchecker finished, exit 0" | tee -a "$LOG_DIR/leanchecker.log"
+
+      - name: summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## pilot_rows rebuild"
+            echo '```'
+            tail -n 3 "$LOG_DIR/sources.log" || true
+            grep "^Build completed" "$LOG_DIR/build.log" || echo "no successful build line"
+            grep -E "^(ROW|RESULT)" "$LOG_DIR/check_axioms.log" || echo "axioms not checked"
+            grep "^RESULT" "$LOG_DIR/negcontrol.log" || echo "negative control not run"
+            tail -n 1 "$LOG_DIR/leanchecker.log" || echo "leanchecker not run"
+            echo '```'
+            echo "AI check; no human has read the statements or the proofs."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pilot-rows-logs
+          path: ci_logs
+          retention-days: 30
+          if-no-files-found: warn

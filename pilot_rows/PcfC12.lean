@@ -1,0 +1,11 @@
+import PcfC12.Smoke
+import PcfC12.Statements
+import PcfC12.DataTest
+import PcfC12.MeanNorm
+import PcfC12.AxiomsMeanNorm
+import PcfC12.Mean
+import PcfC12.AxiomsMean
+import PcfC12.Norm
+import PcfC12.AxiomsNorm
+import PcfC12.TheoremC
+import PcfC12.AxiomsTheoremC
